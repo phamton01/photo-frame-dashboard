@@ -50,7 +50,8 @@ import java.util.Map;
 /**
  * Full-screen kiosk WebView for the Home HQ wall tablet.
  * - Immersive mode hides the status + navigation bars (true 1280x800).
- * - Controls: hold two fingers still on the screen for 1.5s for launcher/settings/Wi-Fi/reload.
+ * - Controls: hold two fingers still on the screen for 1.5s for dashboard/launcher/settings/Wi-Fi/reload.
+ * - A "Back to dashboard" button floats over any page from another site (a link opened from the dashboard).
  *   Optional single-tap Menu button: launch with --ez menu_button true (false removes it).
  * - Offline: a failed page load shows a native screen instead of WebView's error page (which
  *   prints the full URL, including any token in it). With no Wi-Fi it offers Wi-Fi settings.
@@ -98,6 +99,8 @@ public class MainActivity extends Activity {
 
   private WebView web;
   private Button menuButton;
+  // Shown whenever the kiosk is on another site (a link opened from the dashboard): back to the dashboard.
+  private Button backButton;
   private Thread bootanimThread;
   private final Handler handler = new Handler(Looper.getMainLooper());
   // Not cleared in onDestroy, so a navigation rebind that has started always finishes.
@@ -172,11 +175,12 @@ public class MainActivity extends Activity {
       cancelPageTouches();
       new AlertDialog.Builder(MainActivity.this)
           .setTitle("Home HQ")
-          .setItems(new String[] {"Open launcher", "Android settings", "Wi-Fi settings", "Reload dashboard"},
+          .setItems(new String[] {"Go to dashboard", "Open launcher", "Android settings", "Wi-Fi settings", "Reload page"},
               (dialog, which) -> {
-                if (which == 0) openLauncher();
-                else if (which == 1) startActivity(new Intent(Settings.ACTION_SETTINGS));
-                else if (which == 2) openWifiSettings();
+                if (which == 0) goToDashboard();
+                else if (which == 1) openLauncher();
+                else if (which == 2) startActivity(new Intent(Settings.ACTION_SETTINGS));
+                else if (which == 3) openWifiSettings();
                 else web.reload();
               })
           .setNegativeButton("Back to dashboard", null).show();
@@ -213,6 +217,12 @@ public class MainActivity extends Activity {
       public void onPageStarted(WebView view, String url, Bitmap icon) {
         pageFailed = false;
         mainUrl = url;
+        updateBackButton(url);
+      }
+
+      @Override
+      public void doUpdateVisitedHistory(WebView view, String url, boolean reload) {
+        updateBackButton(url); // also catches pages that change their address without loading
       }
 
       @Override
@@ -223,6 +233,10 @@ public class MainActivity extends Activity {
 
       @Override
       public void onPageFinished(WebView view, String url) {
+        if (clearHistoryAfterLoad && sameSite(url, savedUrl())) {
+          clearHistoryAfterLoad = false;
+          view.clearHistory(); // Back on the dashboard doesn't return to the site it came from
+        }
         if (!pageFailed && !retryPending) {
           offline.setVisibility(View.GONE);
           handler.removeCallbacks(stall);
@@ -323,6 +337,24 @@ public class MainActivity extends Activity {
     menuPosition.setMargins(dp(12), dp(12), dp(12), dp(12));
     root.addView(menuButton, menuPosition);
     applyMenuButtonFlag(getIntent());
+    backButton = new Button(this);
+    backButton.setText("\u2039  Back to dashboard");
+    backButton.setAllCaps(false);
+    backButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 20);
+    backButton.setTextColor(Color.WHITE);
+    backButton.setContentDescription("Back to the dashboard");
+    backButton.setPadding(dp(24), 0, dp(28), 0);
+    GradientDrawable backBackground = new GradientDrawable();
+    backBackground.setColor(Color.argb(235, 17, 17, 17));
+    backBackground.setCornerRadius(dp(32));
+    backBackground.setStroke(dp(2), Color.argb(200, 255, 255, 255));
+    backButton.setBackground(backBackground);
+    backButton.setOnClickListener(v -> goToDashboard());
+    FrameLayout.LayoutParams backPosition = new FrameLayout.LayoutParams(
+        FrameLayout.LayoutParams.WRAP_CONTENT, dp(64), Gravity.BOTTOM | Gravity.LEFT);
+    backPosition.setMargins(dp(20), dp(20), dp(20), dp(20));
+    root.addView(backButton, backPosition);
+    backButton.setVisibility(View.GONE);
     setContentView(root);
 
     String url = urlFrom(getIntent());
@@ -427,6 +459,31 @@ public class MainActivity extends Activity {
   private void load(String url) {
     mainUrl = url;
     web.loadUrl(url);
+  }
+
+  /** Leaves whatever site the kiosk is on and opens the saved dashboard URL again. */
+  private void goToDashboard() {
+    Log.i(TAG, "Back to the dashboard");
+    load(savedUrl());
+    clearHistoryAfterLoad = true;
+  }
+
+  private boolean clearHistoryAfterLoad;
+
+  /** The back button shows on any page from a different site than the dashboard (not the Wi-Fi sign-in page). */
+  private void updateBackButton(String url) {
+    if (backButton == null) return;
+    String scheme = url == null ? null : Uri.parse(url).getScheme();
+    boolean isWeb = "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
+    boolean away = isWeb && !portalMode && !sameSite(url, savedUrl());
+    backButton.setVisibility(away ? View.VISIBLE : View.GONE);
+  }
+
+  static boolean sameSite(String a, String b) {
+    Uri x = Uri.parse(a), y = Uri.parse(b);
+    if (x.getHost() == null || y.getHost() == null) return false;
+    return x.getHost().equalsIgnoreCase(y.getHost()) && x.getPort() == y.getPort()
+        && String.valueOf(x.getScheme()).equalsIgnoreCase(String.valueOf(y.getScheme()));
   }
 
   private String savedUrl() {

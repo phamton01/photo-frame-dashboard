@@ -4,12 +4,21 @@ Hold two fingers still on the dashboard for 1.5 seconds to open the native contr
 fingers at least an inch (about 2.5 cm) apart: on PF1007L frames the `gslX680` touchscreen reads
 closer fingers as one touch.
 
+- **Go to dashboard** leaves whatever page is showing and opens the saved dashboard URL.
 - **Open launcher** opens another installed Home app, such as Rootless Launcher.
   If none is available, it opens Android Settings.
 - **Android settings** opens the device's Settings app.
 - **Wi-Fi settings** opens Android's Wi-Fi list directly.
-- **Reload dashboard** reloads the current URL.
+- **Reload page** reloads the current page.
 - **Back to dashboard** dismisses the controls.
+
+## Back to the dashboard from other sites
+
+Links on the dashboard open inside the kiosk, replacing the dashboard (the WebView has no tabs).
+Whenever the kiosk shows a page from a different site than the saved dashboard URL, a
+**‹ Back to dashboard** button floats at the bottom left. Tapping it opens the saved URL again and
+clears the other site from history. It hides on the dashboard itself and on Wi-Fi sign-in pages.
+Tested on a Pastigio FRAME156 (Android 8.1, WebView 106).
 
 ## Optional single-tap Menu button
 
