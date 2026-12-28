@@ -51,7 +51,9 @@ import java.util.Map;
  * Full-screen kiosk WebView for the Home HQ wall tablet.
  * - Immersive mode hides the status + navigation bars (true 1280x800).
  * - Controls: hold two fingers still on the screen for 1.5s for dashboard/launcher/settings/Wi-Fi/reload.
- * - A "Back to dashboard" button floats over any page from another site (a link opened from the dashboard).
+ * - A link from the dashboard to another site opens in a second window on top, with ads and trackers
+ *   blocked (Blocker). The dashboard keeps running underneath, so "Back to dashboard" just closes the
+ *   window. The button also shows if the dashboard window itself ends up on another site.
  *   Optional single-tap Menu button: launch with --ez menu_button true (false removes it).
  * - Offline: a failed page load shows a native screen instead of WebView's error page (which
  *   prints the full URL, including any token in it). With no Wi-Fi it offers Wi-Fi settings.
@@ -101,6 +103,11 @@ public class MainActivity extends Activity {
   private Button menuButton;
   // Shown whenever the kiosk is on another site (a link opened from the dashboard): back to the dashboard.
   private Button backButton;
+  // The second window for other sites (null when closed), and the layout both windows sit in.
+  private WebView away;
+  private FrameLayout root;
+  private long awayStarted;
+  private int awayBlocked;
   private Thread bootanimThread;
   private final Handler handler = new Handler(Looper.getMainLooper());
   // Not cleared in onDestroy, so a navigation rebind that has started always finishes.
@@ -214,6 +221,17 @@ public class MainActivity extends Activity {
       }
 
       @Override
+      public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+        return req.isForMainFrame() && openElsewhere(view, req.getUrl().toString());
+      }
+
+      @Override
+      @SuppressWarnings("deprecation")
+      public boolean shouldOverrideUrlLoading(WebView view, String url) {
+        return openElsewhere(view, url); // Android 6
+      }
+
+      @Override
       public void onPageStarted(WebView view, String url, Bitmap icon) {
         pageFailed = false;
         mainUrl = url;
@@ -316,7 +334,7 @@ public class MainActivity extends Activity {
     column.setOrientation(LinearLayout.VERTICAL);
     column.addView(buildPortalBar());
     column.addView(web, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
-    FrameLayout root = new FrameLayout(this);
+    root = new FrameLayout(this);
     root.addView(column);
     root.addView(buildOffline());
     menuButton = new Button(this);
@@ -371,6 +389,7 @@ public class MainActivity extends Activity {
     resumed = true;
     web.resumeTimers();
     web.onResume();
+    if (away != null) away.onResume();
     NavigationService.setDashboardVisible(true);
     if (portalMode) {
       handler.removeCallbacks(portalCheck);
@@ -389,6 +408,7 @@ public class MainActivity extends Activity {
     cancelExit();
     // pauseTimers affects every WebView in this app process. Native retries need pausing too.
     web.onPause();
+    if (away != null) away.onPause();
     web.pauseTimers();
     handler.removeCallbacks(retry);
     handler.removeCallbacks(stall);
@@ -461,8 +481,93 @@ public class MainActivity extends Activity {
     web.loadUrl(url);
   }
 
-  /** Leaves whatever site the kiosk is on and opens the saved dashboard URL again. */
+  /**
+   * A link on the dashboard to another site: open it in the second window and keep the dashboard.
+   * Same-site links, the Wi-Fi sign-in page and non-web links are left to the dashboard window.
+   */
+  private boolean openElsewhere(WebView view, String url) {
+    if (portalMode || url == null || view != web) return false;
+    String scheme = Uri.parse(url).getScheme();
+    if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return false;
+    String here = view.getUrl();
+    if (sameSite(url, savedUrl()) || here == null || !sameSite(here, savedUrl())) return false;
+    openAway(url);
+    return true;
+  }
+
+  private void openAway(String url) {
+    if (away == null) {
+      away = new WebView(this);
+      WebSettings s = away.getSettings();
+      s.setJavaScriptEnabled(true);
+      s.setDomStorageEnabled(true);
+      s.setUseWideViewPort(true);
+      s.setLoadWithOverviewMode(true);
+      away.setBackgroundColor(Color.WHITE);
+      away.setWebViewClient(new WebViewClient() {
+        @Override
+        public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
+          if (!Blocker.blocked(req.getUrl())) return null;
+          awayBlocked++;
+          return Blocker.empty();
+        }
+
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+          return awayLink(req.getUrl().toString());
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public boolean shouldOverrideUrlLoading(WebView view, String url) {
+          return awayLink(url);
+        }
+
+        @Override
+        public void onPageStarted(WebView view, String url, Bitmap icon) {
+          awayStarted = SystemClock.uptimeMillis();
+          awayBlocked = 0;
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+          Log.i(TAG, "Away page loaded in " + (SystemClock.uptimeMillis() - awayStarted) + " ms, "
+              + awayBlocked + " ad/tracker requests blocked: " + forLog(url));
+        }
+      });
+      root.addView(away, root.indexOfChild(backButton), new FrameLayout.LayoutParams(
+          FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+    }
+    Log.i(TAG, "Opening in the second window: " + forLog(url));
+    away.loadUrl(url);
+    backButton.setVisibility(View.VISIBLE);
+  }
+
+  /** Inside the second window: app links (intent:, market:) are ignored; a link back to the dashboard closes it. */
+  private boolean awayLink(String url) {
+    String scheme = Uri.parse(url).getScheme();
+    if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) return true;
+    if (sameSite(url, savedUrl())) { closeAway(); return true; }
+    return false;
+  }
+
+  private void closeAway() {
+    if (away == null) return;
+    WebView w = away;
+    away = null;
+    root.removeView(w);
+    w.stopLoading();
+    w.destroy();
+    updateBackButton(web.getUrl());
+  }
+
+  /** Closes the second window, or leaves whatever site the kiosk is on and opens the saved dashboard URL again. */
   private void goToDashboard() {
+    if (away != null) {
+      Log.i(TAG, "Closing the second window");
+      closeAway();
+      return;
+    }
     Log.i(TAG, "Back to the dashboard");
     load(savedUrl());
     clearHistoryAfterLoad = true;
@@ -473,6 +578,7 @@ public class MainActivity extends Activity {
   /** The back button shows on any page from a different site than the dashboard (not the Wi-Fi sign-in page). */
   private void updateBackButton(String url) {
     if (backButton == null) return;
+    if (away != null) { backButton.setVisibility(View.VISIBLE); return; }
     String scheme = url == null ? null : Uri.parse(url).getScheme();
     boolean isWeb = "http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme);
     boolean away = isWeb && !portalMode && !sameSite(url, savedUrl());
@@ -865,6 +971,7 @@ public class MainActivity extends Activity {
   protected void onDestroy() {
     unregisterReceiver(networkChange);
     handler.removeCallbacksAndMessages(null);
+    if (away != null) away.destroy();
     if (web != null) web.destroy();
     super.onDestroy();
   }
@@ -1070,6 +1177,7 @@ public class MainActivity extends Activity {
 
   @Override
   public void onBackPressed() {
+    if (away != null) { if (away.canGoBack()) away.goBack(); else closeAway(); return; }
     if (web.canGoBack()) web.goBack();
   }
 }

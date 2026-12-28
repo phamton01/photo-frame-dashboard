@@ -14,10 +14,12 @@ closer fingers as one touch.
 
 ## Back to the dashboard from other sites
 
-Links on the dashboard open inside the kiosk, replacing the dashboard (the WebView has no tabs).
-Whenever the kiosk shows a page from a different site than the saved dashboard URL, a
-**‹ Back to dashboard** button floats at the bottom left. Tapping it opens the saved URL again and
-clears the other site from history. It hides on the dashboard itself and on Wi-Fi sign-in pages.
+A link on the dashboard to another site opens in a second window on top of the dashboard, which
+keeps running underneath (timers, alerts and all). A **‹ Back to dashboard** button floats at the
+bottom left; tapping it closes the window, so the dashboard is back at once, just as it was.
+In that window, third-party ad and tracker hosts and video files are blocked (`Blocker.java`), which
+keeps heavy recipe and news pages usable on a slow frame; the dashboard itself is never filtered.
+If the dashboard window itself ends up on another site, the same button opens the saved URL again.
 Tested on a Pastigio FRAME156 (Android 8.1, WebView 106).
 
 ## Optional single-tap Menu button
